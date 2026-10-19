@@ -1,12 +1,12 @@
 // ==UserScript==
-// @name         YouTube Speed
+// @name         YouTube Plus
 // @namespace    https://github.com/haoch1/userscripts
-// @version      2.1.0
+// @version      2.1.1
 // @icon         https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @icon64       https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @description  支持最高画质、详细统计信息与评论中文翻译的自动启用设置，保留统计快捷开关及 MB/s 网速换算
-// @downloadURL  https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-speed.user.js
-// @updateURL    https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-speed.user.js
+// @downloadURL  https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js
+// @updateURL    https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js
 // @match        https://www.youtube.com/*
 // @match        https://youtube.com/*
 // @run-at       document-start
@@ -40,21 +40,12 @@
         if (updateSpeedDisplay()) panelObserver.disconnect();
     });
     const commentRoots = new Set();
-    let observedTranslations = new WeakSet();
+    const translationQueue = new Set();
     let translatedComments = new WeakSet();
     let translationFrame = 0;
+    let translationTimer = 0;
+    let commentsNavigating = false;
     const commentObserver = new MutationObserver(scheduleCommentScan);
-    const translationObserver = new IntersectionObserver(entries => {
-        for (const { target, isIntersecting } of entries) {
-            if (!settings.translateComments || !isIntersecting || !target.isConnected ||
-                target.matches(':disabled, [aria-disabled="true"]') || !isChineseTranslation(target)) continue;
-            translationObserver.unobserve(target);
-            const comment = target.closest('ytd-comment-view-model, ytd-comment-renderer') || target;
-            if (translatedComments.has(comment)) continue;
-            translatedComments.add(comment);
-            target.click();
-        }
-    });
 
     function setSetting(key, enabled) {
         settings[key] = enabled;
@@ -90,38 +81,64 @@
         return /^(?:翻[译譯](?:成|为|為)(?:(?:简体|簡體|繁体|繁體)?中文)|Translate to (?:Chinese|Simplified Chinese|Traditional Chinese))/i.test(label);
     }
 
+    function translateCommentBatch() {
+        translationTimer = 0;
+        if (!settings.translateComments || commentsNavigating || !videoIdFromUrl()) return;
+        let translated = 0;
+        for (const button of translationQueue) {
+            translationQueue.delete(button);
+            const comment = button.closest('ytd-comment-view-model, ytd-comment-renderer') || button;
+            if (!button.isConnected || translatedComments.has(comment) ||
+                button.matches(':disabled, [aria-disabled="true"]') || !isChineseTranslation(button)) continue;
+            // Record before clicking so later DOM updates and "View original" never enqueue it again.
+            translatedComments.add(comment);
+            button.click();
+            if (++translated === 3) break;
+        }
+        if (translationQueue.size) translationTimer = setTimeout(translateCommentBatch, 250);
+    }
+
     function scheduleCommentScan() {
-        if (!settings.translateComments || translationFrame) return;
+        if (!settings.translateComments || commentsNavigating || translationFrame) return;
         translationFrame = requestAnimationFrame(() => {
             translationFrame = 0;
             for (const root of commentRoots) {
                 for (const button of root.querySelectorAll('button, [role="button"]')) {
                     const comment = button.closest('ytd-comment-view-model, ytd-comment-renderer') || button;
-                    if (observedTranslations.has(button) || button.querySelector('button, [role="button"]') ||
-                        translatedComments.has(comment) || !isChineseTranslation(button)) continue;
-                    observedTranslations.add(button);
-                    translationObserver.observe(button);
+                    if (button.querySelector('button, [role="button"]') || translatedComments.has(comment)) continue;
+                    if (/^(?:查看原文|檢視原文|View original)/i.test(button.textContent.trim())) {
+                        translatedComments.add(comment);
+                    } else if (isChineseTranslation(button)) {
+                        translationQueue.add(button);
+                    }
                 }
+            }
+            if (translationQueue.size && !translationTimer) {
+                translationTimer = setTimeout(translateCommentBatch, 0);
             }
         });
     }
 
-    function resetCommentTranslation() {
+    function resetCommentTranslation(clearHistory = false) {
         commentObserver.disconnect();
-        translationObserver.disconnect();
         commentRoots.clear();
-        observedTranslations = new WeakSet();
-        translatedComments = new WeakSet();
+        translationQueue.clear();
+        if (clearHistory) translatedComments = new WeakSet();
         cancelAnimationFrame(translationFrame);
+        clearTimeout(translationTimer);
         translationFrame = 0;
+        translationTimer = 0;
     }
 
     function syncCommentTranslation() {
-        if (!settings.translateComments || !videoIdFromUrl()) return;
+        if (!settings.translateComments || commentsNavigating || !videoIdFromUrl()) return;
         for (const root of document.querySelectorAll('ytd-comments, ytd-engagement-panel-section-list-renderer[target-id*="comments"]')) {
             if (commentRoots.has(root)) continue;
             commentRoots.add(root);
-            commentObserver.observe(root, { childList: true, characterData: true, subtree: true });
+            commentObserver.observe(root, {
+                childList: true, characterData: true, subtree: true,
+                attributes: true, attributeFilter: ['disabled', 'aria-disabled'],
+            });
             scheduleCommentScan();
         }
     }
@@ -365,10 +382,14 @@
 
     document.addEventListener('yt-navigate-start', () => {
         closeOpenedStats();
-        resetCommentTranslation();
+        commentsNavigating = true;
+        resetCommentTranslation(true);
         currentVideo = null;
     });
-    document.addEventListener('yt-navigate-finish', sync);
+    document.addEventListener('yt-navigate-finish', () => {
+        commentsNavigating = false;
+        sync();
+    });
     document.addEventListener('loadedmetadata', sync, true);
     document.addEventListener('DOMContentLoaded', sync, { once: true });
     window.addEventListener('pagehide', closeOpenedStats);
