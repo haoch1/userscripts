@@ -7,7 +7,7 @@
 | 脚本 | 核心功能 | 当前版本 | 资源 |
 | :--- | :--- | :--- | :--- |
 | [**Speedtest Pure**](#speedtest-pure) | 精简测速页面 · 单连接模式 · 页面 IP 遮挡 | `1.0.2` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js) · [源码](./scripts/speedtest-pure.user.js) |
-| [**YouTube Speed**](#youtube-speed) | 手动切换播放统计 · MB/s 网速换算 | `2.0.1` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-speed.user.js) · [源码](./scripts/youtube-speed.user.js) |
+| [**YouTube Speed**](#youtube-speed) | 播放与评论设置 · 统计快捷开关 · MB/s 网速换算 | `2.1.0` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-speed.user.js) · [源码](./scripts/youtube-speed.user.js) |
 
 ## Speedtest Pure
 
@@ -22,11 +22,15 @@
 
 ## YouTube Speed
 
-提供播放器内置“详细统计信息”（Stats for nerds）的快捷开关及连接速度单位换算功能。
+提供最高可用画质、详细统计信息（Stats for nerds）及评论中文翻译的自动启用设置，以及统计面板快捷开关和连接速度单位换算功能。
 
 - **适用范围**：支持普通视频、直播及站内切换视频。
+- **功能设置**：Tampermonkey 插件菜单提供“自动最高画质”“自动详细统计信息”和“自动翻译评论”三项开关，使用 `✅` / `❌` 及“开启” / “关闭”标识状态。各项功能均默认启用，点击对应菜单项独立切换；设置保存在脚本存储中，刷新页面后继续生效。
+- **画质选择**：在新视频的画质列表就绪后选择最高可用画质；保留当前视频播放期间的手动画质调整。
+- **统计显示**：启用自动显示后，在新视频加载时打开统计面板；手动关闭后，当前视频内保持关闭。
+- **评论翻译**：支持主评论区及侧边评论面板。评论进入可视区域时，自动触发 YouTube 原生“翻译成中文”操作；保留“查看原文”操作，未提供中文翻译按钮的评论保持原文。
 - **网速换算**：原生统计面板的 Kbps 数值更新时，同步显示 MB/s 换算值，保留两位小数。
-- **快捷开关**：通过视频右上角按钮打开或关闭统计面板；离开当前视频时，关闭由该按钮打开的面板。
+- **快捷开关**：通过视频右上角按钮打开或关闭统计面板；离开当前视频时，关闭由脚本打开的面板。
 - **控件同步**：快捷按钮随播放器进度条及播放控件同步隐藏或显示。
 
 ## 安装与更新

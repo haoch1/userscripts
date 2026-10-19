@@ -1,16 +1,19 @@
 // ==UserScript==
 // @name         YouTube Speed
 // @namespace    https://github.com/haoch1/userscripts
-// @version      2.0.1
+// @version      2.1.0
 // @icon         https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @icon64       https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
-// @description  通过快捷按钮切换详细统计信息，将网速换算为 MB/s，按钮随播放控件隐显
+// @description  支持最高画质、详细统计信息与评论中文翻译的自动启用设置，保留统计快捷开关及 MB/s 网速换算
 // @downloadURL  https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-speed.user.js
 // @updateURL    https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-speed.user.js
 // @match        https://www.youtube.com/*
 // @match        https://youtube.com/*
 // @run-at       document-start
-// @grant        none
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_registerMenuCommand
+// @grant        unsafeWindow
 // @noframes
 // @license      MIT
 // ==/UserScript==
@@ -20,15 +23,108 @@
 
     const BUTTON_ID = 'youtube-speed-toggle';
     const SPEED_ID = 'youtube-speed-converted';
+    const settings = {
+        highestQuality: GM_getValue('highestQuality', true),
+        autoStats: GM_getValue('autoStats', true),
+        translateComments: GM_getValue('translateComments', true),
+    };
     // Icon used by YouTube's "Stats for nerds" context-menu item.
     const ICON_PATH = 'M22 34h4V22h-4v12zm2-30C12.95 4 4 12.95 4 24s8.95 20 20 20 20-8.95 20-20S35.05 4 24 4zm0 36c-8.82 0-16-7.18-16-16S15.18 8 24 8s16 7.18 16 16-7.18 16-16 16zm-2-22h4v-4h-4v4z';
     let button = null;
-    let openedPlayer = null;
+    let openedStats = null;
+    let currentVideo = null;
+    const menuIds = {};
     let observedSpeedValue = null;
     const speedObserver = new MutationObserver(updateSpeedDisplay);
     const panelObserver = new MutationObserver(() => {
         if (updateSpeedDisplay()) panelObserver.disconnect();
     });
+    const commentRoots = new Set();
+    let observedTranslations = new WeakSet();
+    let translatedComments = new WeakSet();
+    let translationFrame = 0;
+    const commentObserver = new MutationObserver(scheduleCommentScan);
+    const translationObserver = new IntersectionObserver(entries => {
+        for (const { target, isIntersecting } of entries) {
+            if (!settings.translateComments || !isIntersecting || !target.isConnected ||
+                target.matches(':disabled, [aria-disabled="true"]') || !isChineseTranslation(target)) continue;
+            translationObserver.unobserve(target);
+            const comment = target.closest('ytd-comment-view-model, ytd-comment-renderer') || target;
+            if (translatedComments.has(comment)) continue;
+            translatedComments.add(comment);
+            target.click();
+        }
+    });
+
+    function setSetting(key, enabled) {
+        settings[key] = enabled;
+        GM_setValue(key, enabled);
+        updateMenus();
+        if (currentVideo) {
+            if (key === 'highestQuality') currentVideo.qualityApplied = false;
+            else if (key === 'autoStats') currentVideo.statsApplied = false;
+        }
+        if (key === 'autoStats' && !enabled && openedStats?.automatic) closeOpenedStats();
+        if (key === 'translateComments') resetCommentTranslation();
+        sync();
+    }
+
+    function updateMenus() {
+        const options = [
+            ['highestQuality', '自动最高画质'],
+            ['autoStats', '自动详细统计信息'],
+            ['translateComments', '自动翻译评论'],
+        ];
+        for (const [key, label] of options) {
+            const enabled = settings[key];
+            menuIds[key] = GM_registerMenuCommand(
+                `${enabled ? '✅' : '❌'} ${label}：${enabled ? '开启' : '关闭'}`,
+                () => setSetting(key, !settings[key]),
+                { id: menuIds[key], autoClose: false }
+            );
+        }
+    }
+
+    function isChineseTranslation(button) {
+        const label = (button.textContent || button.getAttribute('aria-label') || '').trim();
+        return /^(?:翻[译譯](?:成|为|為)(?:(?:简体|簡體|繁体|繁體)?中文)|Translate to (?:Chinese|Simplified Chinese|Traditional Chinese))/i.test(label);
+    }
+
+    function scheduleCommentScan() {
+        if (!settings.translateComments || translationFrame) return;
+        translationFrame = requestAnimationFrame(() => {
+            translationFrame = 0;
+            for (const root of commentRoots) {
+                for (const button of root.querySelectorAll('button, [role="button"]')) {
+                    const comment = button.closest('ytd-comment-view-model, ytd-comment-renderer') || button;
+                    if (observedTranslations.has(button) || button.querySelector('button, [role="button"]') ||
+                        translatedComments.has(comment) || !isChineseTranslation(button)) continue;
+                    observedTranslations.add(button);
+                    translationObserver.observe(button);
+                }
+            }
+        });
+    }
+
+    function resetCommentTranslation() {
+        commentObserver.disconnect();
+        translationObserver.disconnect();
+        commentRoots.clear();
+        observedTranslations = new WeakSet();
+        translatedComments = new WeakSet();
+        cancelAnimationFrame(translationFrame);
+        translationFrame = 0;
+    }
+
+    function syncCommentTranslation() {
+        if (!settings.translateComments || !videoIdFromUrl()) return;
+        for (const root of document.querySelectorAll('ytd-comments, ytd-engagement-panel-section-list-renderer[target-id*="comments"]')) {
+            if (commentRoots.has(root)) continue;
+            commentRoots.add(root);
+            commentObserver.observe(root, { childList: true, characterData: true, subtree: true });
+            scheduleCommentScan();
+        }
+    }
 
     function videoIdFromUrl() {
         const url = new URL(location.href);
@@ -39,7 +135,7 @@
     }
 
     function getReadyPlayer(videoId) {
-        const player = document.getElementById('movie_player');
+        const player = unsafeWindow.document.getElementById('movie_player');
         if (typeof player?.showVideoInfo !== 'function' ||
             typeof player.hideVideoInfo !== 'function' ||
             typeof player.isVideoInfoVisible !== 'function') return null;
@@ -56,7 +152,7 @@
     function updateButton(player) {
         const visible = player.isVideoInfoVisible();
         if (!visible) panelObserver.disconnect();
-        if (!visible && openedPlayer === player) openedPlayer = null;
+        if (!visible && openedStats?.player === player) openedStats = null;
         const label = `${visible ? '关闭' : '打开'}详细统计信息`;
         button.setAttribute('aria-pressed', String(visible));
         button.setAttribute('aria-label', label);
@@ -71,17 +167,15 @@
         const player = videoId && getReadyPlayer(videoId);
         if (!player) return;
 
-        panelObserver.disconnect();
         try {
-            const visible = player.isVideoInfoVisible();
-            if (visible) player.hideVideoInfo();
-            else {
-                // Catch the first speed value even if YouTube renders the panel asynchronously.
-                panelObserver.observe(player, { childList: true, characterData: true, subtree: true });
-                player.showVideoInfo();
+            if (player.isVideoInfoVisible()) {
+                panelObserver.disconnect();
+                player.hideVideoInfo();
+                openedStats = null;
+            } else {
+                showStats(player);
             }
-            openedPlayer = visible ? null : player;
-            if (updateSpeedDisplay()) panelObserver.disconnect();
+            if (currentVideo) currentVideo.statsApplied = true;
             updateButton(player);
         } catch (_) {
             panelObserver.disconnect();
@@ -89,15 +183,46 @@
         }
     }
 
+    function showStats(player, automatic = false) {
+        // Observe before opening so asynchronously rendered speed data is converted immediately.
+        panelObserver.disconnect();
+        panelObserver.observe(player, { childList: true, characterData: true, subtree: true });
+        player.showVideoInfo();
+        openedStats = { player, automatic };
+        if (updateSpeedDisplay()) panelObserver.disconnect();
+    }
+
     function closeOpenedStats() {
         panelObserver.disconnect();
-        if (!openedPlayer) return;
+        if (!openedStats) return;
         try {
-            if (openedPlayer.isVideoInfoVisible()) openedPlayer.hideVideoInfo();
+            const { player } = openedStats;
+            if (player.isVideoInfoVisible()) player.hideVideoInfo();
         } catch (_) {
             // The previous player may already have been removed.
         }
-        openedPlayer = null;
+        openedStats = null;
+    }
+
+    function applyVideoDefaults(player, videoId) {
+        if (currentVideo?.player !== player || currentVideo.id !== videoId) {
+            currentVideo = { player, id: videoId, statsApplied: false, qualityApplied: false };
+        }
+        if (settings.autoStats && !currentVideo.statsApplied) {
+            if (!player.isVideoInfoVisible()) showStats(player, true);
+            currentVideo.statsApplied = true;
+        }
+        if (!settings.highestQuality || currentVideo.qualityApplied || player.classList.contains('ad-showing')) return;
+
+        const rank = quality => quality === 'highres' ? Infinity :
+            Number(quality.match(/^hd(\d+)$/)?.[1]) || ({ large: 480, medium: 360, small: 240, tiny: 144 }[quality] || 0);
+        const levels = player.getAvailableQualityLevels?.().filter(quality => rank(quality) > 0);
+        if (!levels?.length) return;
+        const highest = levels.reduce((best, quality) => rank(quality) > rank(best) ? quality : best);
+        if (typeof player.setPlaybackQualityRange === 'function') player.setPlaybackQualityRange(highest, highest);
+        else if (typeof player.setPlaybackQuality === 'function') player.setPlaybackQuality(highest);
+        else return;
+        currentVideo.qualityApplied = true;
     }
 
     function observeSpeedValue(value) {
@@ -221,6 +346,7 @@
 
     function sync() {
         updateSpeedDisplay();
+        syncCommentTranslation();
         const videoId = videoIdFromUrl();
         const player = videoId && getReadyPlayer(videoId);
         if (!player) {
@@ -230,16 +356,23 @@
 
         ensureButton(player);
         try {
+            applyVideoDefaults(player, videoId);
             updateButton(player);
         } catch (_) {
             // Retry when YouTube finishes initializing or replacing the player.
         }
     }
 
-    document.addEventListener('yt-navigate-start', closeOpenedStats);
+    document.addEventListener('yt-navigate-start', () => {
+        closeOpenedStats();
+        resetCommentTranslation();
+        currentVideo = null;
+    });
     document.addEventListener('yt-navigate-finish', sync);
+    document.addEventListener('loadedmetadata', sync, true);
     document.addEventListener('DOMContentLoaded', sync, { once: true });
     window.addEventListener('pagehide', closeOpenedStats);
+    updateMenus();
     setInterval(sync, 750);
     sync();
 })();
