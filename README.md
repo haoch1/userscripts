@@ -7,7 +7,7 @@
 | 脚本 | 核心功能 | 当前版本 | 资源 |
 | :--- | :--- | :--- | :--- |
 | [**Speedtest Pure**](#speedtest-pure) | 测速界面精简 · 默认单连接 · IP 遮挡 · 追踪参数清理 | `1.1.0` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js) · [源码](./scripts/speedtest-pure.user.js) |
-| [**YouTube Plus**](#youtube-plus) | 自动最高画质 · 详细统计与 MB/s 换算 · 评论强制简体中文翻译 | `2.3.0` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
+| [**YouTube Plus**](#youtube-plus) | 自动最高画质 · 详细统计与 MB/s 换算 · 评论强制简体中文翻译 | `2.3.1` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
 
 ## Speedtest Pure
 
@@ -20,12 +20,12 @@
 
 ## YouTube Plus
 
-提供自动最高画质、详细统计信息（Stats for Nerds）与 MB/s 网速换算，以及基于可视区域懒加载的评论区强制简体中文翻译功能，全面适配普通视频、直播及站内 SPA 切换。
+提供自动最高画质、详细统计信息（Stats for Nerds）与 MB/s 网速换算，以及评论区即时强制简体中文翻译功能，全面适配普通视频、直播及站内 SPA 切换。
 
 - **轻量同步**：非视频页快速退出，后台标签页自动暂停调度，避免无效 DOM 遍历与重绘。
 - **自动最高画质**：播放器画质列表就绪后自动选择最高可用分辨率（支持高分辨率优先排序），并保留当前视频播放期间的手动画质调整。
 - **详细统计与网速换算**：自动开启 Stats for Nerds 统计面板并在播放器右上角提供快捷开关（随控制栏同步显隐，离开当前视频时自动关闭由脚本打开的面板）；支持简体中文（`连接速度`）、繁体中文（`連線速度`）与英文（`Connection Speed`），实时将 Kbps 换算为 `MB/s`（保留两位小数）。
-- **评论强制简体中文翻译**：同时支持主评论区与侧边评论面板，利用 `IntersectionObserver` 仅对进入或接近视口的评论按队列懒加载翻译以降低请求频率。
+- **评论强制简体中文翻译**：同时支持主评论区与侧边评论面板，评论加载后按并发队列即时自动翻译，无需滚动等待。
   - **简中跳过与强制简中**：结合简繁专属汉字与语种特征检测，自动跳过已是简体中文以及纯数字、链接、提及、表情等评论，防止简体中文被误翻为繁体；对外语及繁体中文评论统一调用 YouTube 同源接口强制输出简体中文（`zh-CN`）。
   - **左对齐开关与状态控制**：隐藏原生异常翻译按钮，在评论正文左对齐下方提供“查看原文（由 Google 翻译）/ 翻译成中文（简体）”切换；手动切回原文后当前视频内不再重复翻译，内置 500 条结果缓存与 401/403/429 退避策略。
 - **插件菜单设置**：Tampermonkey 菜单提供“自动最高画质”“自动详细统计信息”“自动翻译评论”三项独立开关（`✅` / `❌`），默认全部开启，修改后持久化存储。
