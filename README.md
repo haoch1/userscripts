@@ -7,7 +7,7 @@
 | 脚本 | 核心功能 | 当前版本 | 资源 |
 | :--- | :--- | :--- | :--- |
 | [**Speedtest Pure**](#speedtest-pure) | 精简测速页面 · 单连接模式 · 页面 IP 遮挡 | `1.0.2` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js) · [源码](./scripts/speedtest-pure.user.js) |
-| [**YouTube Plus**](#youtube-plus) | 播放与评论设置 · 统计快捷开关 · MB/s 网速换算 | `2.2.0` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
+| [**YouTube Plus**](#youtube-plus) | 播放与评论设置 · 统计快捷开关 · MB/s 网速换算 | `2.2.1` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
 
 ## Speedtest Pure
 
@@ -28,7 +28,7 @@
 - **功能设置**：Tampermonkey 插件菜单提供“自动最高画质”“自动详细统计信息”和“自动翻译评论”三项开关，使用 `✅` / `❌` 及“开启” / “关闭”标识状态。各项功能均默认启用，点击对应菜单项独立切换；设置保存在脚本存储中，刷新页面后继续生效。
 - **画质选择**：在新视频的画质列表就绪后选择最高可用画质；保留当前视频播放期间的手动画质调整。
 - **统计显示**：启用自动显示后，在新视频加载时打开统计面板；手动关闭后，当前视频内保持关闭。
-- **评论翻译**：支持主评论区及侧边评论面板，统一强制翻译为简体中文（`zh-CN`）。自动识别评论语言，已是简体中文及纯表情、数字、链接等内容的评论直接跳过，避免简体中文被误翻为繁体；带原生翻译按钮的非简体评论自动触发并改写目标语言为简体中文，未提供原生按钮的繁体中文及外语评论自动调用 YouTube 同源接口补译并支持“查看原文”切换。手动查看原文后，同一视频内不再重复翻译该评论。
+- **评论翻译**：支持主评论区及侧边评论面板，自动跳过已是简体中文及纯表情、数字、链接等内容的评论，避免简体中文被误翻为繁体；对外语与繁体中文评论统一调用 YouTube 同源翻译接口强制输出简体中文（`zh-CN`），隐藏原生异常翻译按钮并提供“查看原文”切换。手动查看原文后，同一视频内不再重复翻译该评论。
 - **网速换算**：原生统计面板的 Kbps 数值更新时，同步显示 MB/s 换算值，保留两位小数。
 - **快捷开关**：通过视频右上角按钮打开或关闭统计面板；离开当前视频时，关闭由脚本打开的面板。
 - **控件同步**：快捷按钮随播放器进度条及播放控件同步隐藏或显示。
