@@ -7,7 +7,7 @@
 | 脚本 | 核心功能 | 当前版本 | 资源 |
 | :--- | :--- | :--- | :--- |
 | [**Speedtest Pure**](#speedtest-pure) | 精简测速页面 · 单连接模式 · 页面 IP 遮挡 | `1.0.2` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js) · [源码](./scripts/speedtest-pure.user.js) |
-| [**YouTube Plus**](#youtube-plus) | 播放与评论设置 · 统计快捷开关 · MB/s 网速换算 | `2.2.1` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
+| [**YouTube Plus**](#youtube-plus) | 播放与评论设置 · 统计快捷开关 · MB/s 网速换算 | `2.2.2` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
 
 ## Speedtest Pure
 

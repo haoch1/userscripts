@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Plus
 // @namespace    https://github.com/haoch1/userscripts
-// @version      2.2.1
+// @version      2.2.2
 // @icon         https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @icon64       https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @description  支持最高画质、详细统计信息与评论强制简体中文翻译的自动启用设置，保留统计快捷开关及 MB/s 网速换算
@@ -34,6 +34,14 @@
     const TRANSLATE_ENDPOINT = '/youtubei/v1/comment/perform_comment_action?prettyPrint=false';
     const TARGET_LANG = 'zh-CN';
     const FALLBACK_CLIENT_VERSION = '2.20261125.00.00';
+    const QUALITY_RANK = { large: 480, medium: 360, small: 240, tiny: 144 };
+    const ICON_PATH = 'M22 34h4V22h-4v12zm2-30C12.95 4 4 12.95 4 24s8.95 20 20 20 20-8.95 20-20S35.05 4 24 4zm0 36c-8.82 0-16-7.18-16-16S15.18 8 24 8s16 7.18 16 16-7.18 16-16 16zm-2-22h4v-4h-4v4z';
+    const URL_RE = /https?:\/\/\S+|www\.\S+/gi;
+    const MENTION_RE = /(^|[\s(（【\[])@[^\s@)）】\]]+/g;
+    const TIME_RE = /\b\d{1,2}:\d{2}(?::\d{2})?\b/g;
+    const LATIN_WORD_RE = /(?:\p{Script=Latin}{2,}|(?<!\p{L})[IaA](?!\p{L}))/gu;
+    const NON_LATIN_LETTER_RE = /\p{L}/u;
+    const LATIN_LETTER_RE = /\p{Script=Latin}/u;
 
     // High-frequency Traditional-only + Japanese Shinjitai Han (disjoint from GB2312) and Simplified-only Han (disjoint from Big5).
     const NON_SIMPLIFIED_HAN = new Set(
@@ -50,30 +58,22 @@
         autoStats: GM_getValue('autoStats', true),
         translateComments: GM_getValue('translateComments', true),
     };
-    // Icon used by YouTube's "Stats for nerds" context-menu item.
-    const ICON_PATH = 'M22 34h4V22h-4v12zm2-30C12.95 4 4 12.95 4 24s8.95 20 20 20 20-8.95 20-20S35.05 4 24 4zm0 36c-8.82 0-16-7.18-16-16S15.18 8 24 8s16 7.18 16 16-7.18 16-16 16zm-2-22h4v-4h-4v4z';
-    let button = null;
-    let openedStats = null;
-    let currentVideo = null;
     const menuIds = {};
-    let observedSpeedValue = null;
-    const speedObserver = new MutationObserver(updateSpeedDisplay);
-    const panelObserver = new MutationObserver(() => {
-        if (updateSpeedDisplay()) panelObserver.disconnect();
-    });
     const commentRoots = new Set();
+    const dirtyComments = new Set();
     const translationQueue = new Set();
     const translationCache = new Map();
-    let commentStates = new WeakMap();
-    let translationFrame = 0;
-    let translationTimer = 0;
-    let translationSessionId = 0;
-    let inFlight = 0;
-    let pausedUntil = 0;
-    let authFails = 0;
-    let useFallbackClient = false;
-    let commentsNavigating = false;
-    const commentObserver = new MutationObserver(scheduleCommentScan);
+    const speedObserver = new MutationObserver(() => updateSpeedDisplay(true));
+    const panelObserver = new MutationObserver(() => { if (updateSpeedDisplay(true)) panelObserver.disconnect(); });
+    const commentObserver = new MutationObserver(collectComments);
+
+    let button = null, openedStats = null, currentVideo = null, observedSpeedValue = null;
+    let lastHref = '', cachedVideoId = null, lastButtonVisible = null;
+    let commentStates = new WeakMap(), translationFrame = 0, translationTimer = 0, translationSessionId = 0;
+    let inFlight = 0, pausedUntil = 0, authFails = 0, useFallbackClient = false, commentsNavigating = false;
+
+    const rankQuality = q => q === 'highres' ? Infinity : Number(q.match(/^hd(\d+)$/)?.[1]) || QUALITY_RANK[q] || 0;
+    const utf8Bytes = s => Array.from(utf8Encoder.encode(String(s)));
 
     function setSetting(key, enabled) {
         settings[key] = enabled;
@@ -89,49 +89,32 @@
     }
 
     function updateMenus() {
-        const options = [
-            ['highestQuality', '自动最高画质'],
-            ['autoStats', '自动详细统计信息'],
-            ['translateComments', '自动翻译评论'],
-        ];
-        for (const [key, label] of options) {
-            const enabled = settings[key];
-            menuIds[key] = GM_registerMenuCommand(
-                `${enabled ? '✅' : '❌'} ${label}：${enabled ? '开启' : '关闭'}`,
-                () => setSetting(key, !settings[key]),
-                { id: menuIds[key], autoClose: false }
-            );
+        for (const [key, label] of [['highestQuality', '自动最高画质'], ['autoStats', '自动详细统计信息'], ['translateComments', '自动翻译评论']]) {
+            const on = settings[key];
+            menuIds[key] = GM_registerMenuCommand(`${on ? '✅' : '❌'} ${label}：${on ? '开启' : '关闭'}`, () => setSetting(key, !settings[key]), { id: menuIds[key], autoClose: false });
         }
     }
 
-    function encodeVarint(value) {
+    function encodeVarint(n) {
         const out = [];
-        let n = value >>> 0;
-        while (n >= 0x80) {
-            out.push((n & 0x7f) | 0x80);
-            n >>>= 7;
-        }
+        for (n >>>= 0; n >= 0x80; n >>>= 7) out.push((n & 0x7f) | 0x80);
         out.push(n);
         return out;
     }
 
-    const vField = (field, value) => encodeVarint(field * 8).concat(encodeVarint(value));
-    const bField = (field, bytes) => encodeVarint(field * 8 + 2).concat(encodeVarint(bytes.length), bytes);
-    const utf8Bytes = text => Array.from(utf8Encoder.encode(String(text)));
-
-    // Build CommentTranslationAction protobuf: f1=22, f31={ f2:commentId, f3:{f1:{f1:text}}, f4:'zh-CN', f5:0 }.
+    // Encode CommentTranslationAction protobuf: f1=22, f31={ f2:commentId, f3:{f1:{f1:text}}, f4:'zh-CN', f5:0 }.
     function buildTranslateAction(commentId, text) {
+        const vField = (f, v) => encodeVarint(f * 8).concat(encodeVarint(v));
+        const bField = (f, b) => encodeVarint(f * 8 + 2).concat(encodeVarint(b.length), b);
         const payload = bField(2, utf8Bytes(commentId)).concat(
             bField(3, bField(1, bField(1, utf8Bytes(text)))),
             bField(4, utf8Bytes(TARGET_LANG)),
             vField(5, 0)
         );
         const bytes = vField(1, 22).concat(bField(31, payload));
-        let binary = '';
-        for (let i = 0; i < bytes.length; i += 0x8000) {
-            binary += String.fromCharCode.apply(null, bytes.slice(i, i + 0x8000));
-        }
-        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+        let bin = '';
+        for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.slice(i, i + 0x8000));
+        return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
     }
 
     function getCommentContent(comment) {
@@ -145,54 +128,37 @@
         if (!contentEl) return '';
         let raw = '';
         const walk = node => {
-            if (node.nodeType === Node.TEXT_NODE) {
-                raw += node.data;
-            } else if (node.nodeType === Node.ELEMENT_NODE && !node.hasAttribute(OWN_ATTR)) {
+            if (node.nodeType === Node.TEXT_NODE) raw += node.data;
+            else if (node.nodeType === Node.ELEMENT_NODE && !node.hasAttribute(OWN_ATTR)) {
                 if (node.tagName === 'BR') raw += '\n';
                 else if (node.tagName === 'IMG') {
                     const alt = node.getAttribute('alt') || '';
                     if (alt && !/^:[\w-]+:$/.test(alt)) raw += alt;
-                } else {
-                    for (const child of node.childNodes) walk(child);
-                }
+                } else for (const child of node.childNodes) walk(child);
             }
         };
         walk(contentEl);
         return raw.replace(/\r\n?/g, '\n').replace(/[^\S\n]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     }
 
-    // Returns true only when the comment needs translation into Simplified Chinese.
+    // Returns true only for non-Simplified comments (foreign languages or Traditional Chinese).
     function needsSimplifiedTranslation(rawText) {
-        const cleaned = String(rawText || '')
-            .replace(/https?:\/\/\S+|www\.\S+/gi, ' ')
-            .replace(/(^|[\s(（【\[])@[^\s@)）】\]]+/g, '$1 ')
-            .replace(/\b\d{1,2}:\d{2}(?::\d{2})?\b/g, ' ')
-            .trim();
+        const cleaned = String(rawText || '').replace(URL_RE, ' ').replace(MENTION_RE, '$1 ').replace(TIME_RE, ' ').trim();
         if (!cleaned) return false;
 
-        let han = 0;
-        let nonSimp = 0;
-        let simpOnly = 0;
-        let kana = 0;
-        let hangul = 0;
-        let otherNonLatin = 0;
-
+        let han = 0, nonSimp = 0, simpOnly = 0, kana = 0, hangul = 0, otherNonLatin = 0;
         for (const ch of cleaned) {
             const code = ch.codePointAt(0);
             if ((code >= 0x4E00 && code <= 0x9FFF) || (code >= 0x3400 && code <= 0x4DBF) || (code >= 0xF900 && code <= 0xFAFF)) {
                 han++;
                 if (NON_SIMPLIFIED_HAN.has(ch)) nonSimp++;
                 else if (SIMPLIFIED_ONLY_HAN.has(ch)) simpOnly++;
-            } else if ((code >= 0x3040 && code <= 0x30FF) || (code >= 0x31F0 && code <= 0x31FF) || (code >= 0xFF66 && code <= 0xFF9F)) {
-                kana++;
-            } else if ((code >= 0xAC00 && code <= 0xD7AF) || (code >= 0x1100 && code <= 0x11FF) || (code >= 0x3130 && code <= 0x318F)) {
-                hangul++;
-            } else if (/\p{L}/u.test(ch) && !/\p{Script=Latin}/u.test(ch)) {
-                otherNonLatin++;
-            }
+            } else if ((code >= 0x3040 && code <= 0x30FF) || (code >= 0x31F0 && code <= 0x31FF) || (code >= 0xFF66 && code <= 0xFF9F)) kana++;
+            else if ((code >= 0xAC00 && code <= 0xD7AF) || (code >= 0x1100 && code <= 0x11FF) || (code >= 0x3130 && code <= 0x318F)) hangul++;
+            else if (code >= 0x80 && NON_LATIN_LETTER_RE.test(ch) && !LATIN_LETTER_RE.test(ch)) otherNonLatin++;
         }
 
-        const latinWords = (cleaned.match(/(?:\p{Script=Latin}{2,}|(?<!\p{L})[IaA](?!\p{L}))/gu) || []).length;
+        const latinWords = (cleaned.match(LATIN_WORD_RE) || []).length;
         if (!han && !kana && !hangul && !otherNonLatin && !latinWords) return false;
         if (kana >= 2 || (kana === 1 && (!han || (han <= 3 && !cleaned.includes('の'))))) return true;
         if (hangul >= 2 || (hangul >= 1 && hangul >= han)) return true;
@@ -207,23 +173,17 @@
             if (link.closest(COMMENT_SELECTOR) !== comment) continue;
             const match = /[?&]lc=([^&]+)/.exec(link.getAttribute('href') || '');
             if (match) {
-                try { return decodeURIComponent(match[1]); }
-                catch (_) { return match[1]; }
+                try { return decodeURIComponent(match[1]); } catch (_) { return match[1]; }
             }
         }
         let hash = 2166136261;
-        for (let i = 0; i < Math.min(fallbackText.length, 120); i++) {
-            hash = Math.imul(hash ^ fallbackText.charCodeAt(i), 16777619);
-        }
+        for (let i = 0; i < Math.min(fallbackText.length, 120); i++) hash = Math.imul(hash ^ fallbackText.charCodeAt(i), 16777619);
         return `ytp${(hash >>> 0).toString(36)}`;
     }
 
     function getClientContext() {
         const cfg = pageWindow.ytcfg;
-        const read = key => {
-            try { return typeof cfg?.get === 'function' ? cfg.get(key) : cfg?.data_?.[key]; }
-            catch (_) { return undefined; }
-        };
+        const read = k => { try { return typeof cfg?.get === 'function' ? cfg.get(k) : cfg?.data_?.[k]; } catch (_) { return undefined; } };
         const client = read('INNERTUBE_CONTEXT')?.client || {};
         return {
             hl: TARGET_LANG,
@@ -240,9 +200,8 @@
         let cur = '';
         for (const line of text.split('\n')) {
             const next = cur ? `${cur}\n${line}` : line;
-            if (next.length <= limit) {
-                cur = next;
-            } else {
+            if (next.length <= limit) cur = next;
+            else {
                 if (cur) chunks.push(cur);
                 cur = '';
                 for (let i = 0; i < line.length; i += limit) chunks.push(line.slice(i, i + limit));
@@ -253,78 +212,45 @@
     }
 
     async function callTranslateChunk(chunk, commentId) {
-        if (Date.now() < pausedUntil) {
-            const err = new Error('paused');
-            err.defer = true;
-            throw err;
-        }
+        if (Date.now() < pausedUntil) throw Object.assign(new Error('paused'), { defer: true });
         const client = getClientContext();
-        const headers = {
-            'content-type': 'application/json',
-            'x-youtube-client-name': '1',
-            'x-youtube-client-version': client.clientVersion,
-        };
+        const headers = { 'content-type': 'application/json', 'x-youtube-client-name': '1', 'x-youtube-client-version': client.clientVersion };
         if (client.visitorData) headers['x-goog-visitor-id'] = client.visitorData;
 
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 12000);
-        let response;
+        let res;
         try {
-            response = await fetch(TRANSLATE_ENDPOINT, {
-                method: 'POST',
-                credentials: 'same-origin',
-                headers,
-                signal: controller.signal,
+            res = await fetch(TRANSLATE_ENDPOINT, {
+                method: 'POST', credentials: 'same-origin', headers, signal: controller.signal,
                 body: JSON.stringify({
-                    context: {
-                        client,
-                        user: { lockedSafetyMode: false },
-                        request: { useSsl: true, consistencyTokenJars: [] },
-                    },
+                    context: { client, user: { lockedSafetyMode: false }, request: { useSsl: true, consistencyTokenJars: [] } },
                     actions: [buildTranslateAction(commentId, chunk)],
                 }),
             });
         } catch (err) {
-            err.retryable = true;
-            throw err;
+            throw Object.assign(err, { retryable: true });
         } finally {
             clearTimeout(timer);
         }
 
-        if (response.status === 429) {
-            const retryAfter = Number(response.headers?.get('retry-after'));
-            const wait = Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(Math.max(retryAfter * 1000, 5000), 300000) : 60000;
-            pausedUntil = Math.max(pausedUntil, Date.now() + wait);
-            const err = new Error('rate');
-            err.defer = true;
-            throw err;
+        if (res.status === 429) {
+            const sec = Number(res.headers?.get('retry-after'));
+            pausedUntil = Math.max(pausedUntil, Date.now() + (Number.isFinite(sec) && sec > 0 ? Math.min(Math.max(sec * 1000, 5000), 300000) : 60000));
+            throw Object.assign(new Error('rate'), { defer: true });
         }
-        if (response.status === 401 || response.status === 403) {
-            if (++authFails >= 3) {
-                pausedUntil = Math.max(pausedUntil, Date.now() + 300000);
-                authFails = 0;
-            }
+        if (res.status === 401 || res.status === 403) {
+            if (++authFails >= 3) { pausedUntil = Math.max(pausedUntil, Date.now() + 300000); authFails = 0; }
             throw new Error('auth');
         }
-        if (response.status === 400 || response.status === 404) {
-            const err = new Error('endpoint');
-            err.clientError = true;
-            throw err;
-        }
-        if (!response.ok) {
-            const err = new Error(`http-${response.status}`);
-            if (response.status >= 500) err.retryable = true;
-            throw err;
-        }
+        if (res.status === 400 || res.status === 404) throw Object.assign(new Error('endpoint'), { clientError: true });
+        if (!res.ok) throw Object.assign(new Error(`http-${res.status}`), { retryable: res.status >= 500 });
 
         authFails = 0;
-        const json = await response.json();
-        const mutations = json?.frameworkUpdates?.entityBatchUpdate?.mutations || [];
-        const text = mutations
+        const json = await res.json();
+        const text = (json?.frameworkUpdates?.entityBatchUpdate?.mutations || [])
             .map(m => m?.payload?.commentEntityPayload?.translatedContent?.content)
-            .filter(v => typeof v === 'string')
-            .join('\n')
-            .trim();
+            .filter(v => typeof v === 'string').join('\n').trim();
         if (!text) throw new Error('empty');
         return text;
     }
@@ -333,19 +259,12 @@
         if (translationCache.has(text)) return translationCache.get(text);
         const parts = [];
         for (const chunk of splitChunks(text)) {
-            let translated = null;
-            let lastErr = null;
+            let translated = null, lastErr = null;
             for (let attempt = 0; attempt < 2; attempt++) {
-                try {
-                    translated = await callTranslateChunk(chunk, commentId);
-                    lastErr = null;
-                    break;
-                } catch (err) {
+                try { translated = await callTranslateChunk(chunk, commentId); lastErr = null; break; }
+                catch (err) {
                     lastErr = err;
-                    if (err?.clientError && !useFallbackClient && attempt === 0) {
-                        useFallbackClient = true;
-                        continue;
-                    }
+                    if (err?.clientError && !useFallbackClient && attempt === 0) { useFallbackClient = true; continue; }
                     if (!err?.retryable || attempt === 1) break;
                     await new Promise(resolve => setTimeout(resolve, 600));
                 }
@@ -361,12 +280,8 @@
 
     function cleanupTranslations(scope = document) {
         if (!scope?.querySelectorAll) return;
-        for (const el of scope.querySelectorAll(`[${OWN_ATTR}]`)) {
-            if (scope === document || el.closest(COMMENT_SELECTOR) === scope) el.remove();
-        }
-        for (const el of scope.querySelectorAll(`[${HIDDEN_ATTR}]`)) {
-            if (scope === document || el.closest(COMMENT_SELECTOR) === scope) el.removeAttribute(HIDDEN_ATTR);
-        }
+        for (const el of scope.querySelectorAll(`[${OWN_ATTR}]`)) if (scope === document || el.closest(COMMENT_SELECTOR) === scope) el.remove();
+        for (const el of scope.querySelectorAll(`[${HIDDEN_ATTR}]`)) if (scope === document || el.closest(COMMENT_SELECTOR) === scope) el.removeAttribute(HIDDEN_ATTR);
     }
 
     function renderTranslation(comment, contentEl, originalText, translatedText) {
@@ -396,20 +311,14 @@
             event.preventDefault();
             event.stopPropagation();
             showingTranslated = !showingTranslated;
-            if (showingTranslated) {
-                contentEl.setAttribute(HIDDEN_ATTR, 'true');
-                translatedEl.hidden = false;
-                toggleBtn.textContent = '查看原文（由 Google 翻译）';
-            } else {
-                contentEl.removeAttribute(HIDDEN_ATTR);
-                translatedEl.hidden = true;
-                toggleBtn.textContent = '翻译成中文（简体）';
-            }
+            if (showingTranslated) contentEl.setAttribute(HIDDEN_ATTR, 'true');
+            else contentEl.removeAttribute(HIDDEN_ATTR);
+            translatedEl.hidden = !showingTranslated;
+            toggleBtn.textContent = showingTranslated ? '查看原文（由 Google 翻译）' : '翻译成中文（简体）';
         });
 
         const expander = contentEl.closest('ytd-expander') || comment.querySelector('#expander');
-        const anchor = expander && expander.closest(COMMENT_SELECTOR) === comment ? expander : contentEl;
-        anchor.after(toggleBtn);
+        (expander && expander.closest(COMMENT_SELECTOR) === comment ? expander : contentEl).after(toggleBtn);
         commentStates.set(comment, { originalText, pending: false });
     }
 
@@ -417,17 +326,10 @@
         inFlight++;
         try {
             const translated = await requestSimplifiedTranslation(originalText, extractCommentId(comment, originalText));
-            if (sessionId !== translationSessionId || !settings.translateComments ||
-                !comment.isConnected || !contentEl.isConnected) return;
-            if (extractCommentText(contentEl) !== originalText) {
-                commentStates.delete(comment);
-                return;
-            }
+            if (sessionId !== translationSessionId || !settings.translateComments || !comment.isConnected || !contentEl.isConnected) return;
+            if (extractCommentText(contentEl) !== originalText) { commentStates.delete(comment); return; }
             const same = translated.replace(/\s+/g, ' ').trim() === originalText.replace(/\s+/g, ' ').trim();
-            if (!translated || same) {
-                commentStates.set(comment, { originalText, pending: false });
-                return;
-            }
+            if (!translated || same) { commentStates.set(comment, { originalText, pending: false }); return; }
             renderTranslation(comment, contentEl, originalText, translated);
         } catch (err) {
             if (sessionId !== translationSessionId) return;
@@ -453,16 +355,9 @@
             const contentEl = getCommentContent(comment);
             const text = extractCommentText(contentEl);
             if (!contentEl || !text) continue;
-
-            if (!needsSimplifiedTranslation(text)) {
-                commentStates.set(comment, { originalText: text, pending: false });
-                continue;
-            }
+            if (!needsSimplifiedTranslation(text)) { commentStates.set(comment, { originalText: text, pending: false }); continue; }
             if (Date.now() < pausedUntil) continue;
-            if (inFlight >= 3) {
-                deferred.push(comment);
-                continue;
-            }
+            if (inFlight >= 3) { deferred.push(comment); continue; }
             commentStates.set(comment, { originalText: text, pending: true });
             translateComment(comment, contentEl, text, translationSessionId);
             if (++dispatched === 3) break;
@@ -471,30 +366,60 @@
         if (translationQueue.size) translationTimer = setTimeout(translateCommentBatch, 200);
     }
 
-    function scheduleCommentScan() {
-        if (!settings.translateComments || commentsNavigating || translationFrame) return;
-        translationFrame = requestAnimationFrame(() => {
-            translationFrame = 0;
-            for (const root of commentRoots) {
-                for (const comment of root.querySelectorAll(COMMENT_SELECTOR)) {
-                    if (comment.querySelector('#edit-dialog:not([hidden]), [contenteditable="true"]')) continue;
-                    const contentEl = getCommentContent(comment);
-                    const text = extractCommentText(contentEl);
-                    if (!contentEl || !text) continue;
+    function enqueueScopeComments(scope) {
+        if (!scope) return;
+        if (scope.matches?.(COMMENT_SELECTOR)) dirtyComments.add(scope);
+        if (scope.querySelectorAll) for (const c of scope.querySelectorAll(COMMENT_SELECTOR)) dirtyComments.add(c);
+    }
 
-                    const state = commentStates.get(comment);
-                    if (state) {
-                        if (state.pending || text === state.originalText) continue;
-                        // Recycled comment element with new content.
-                        cleanupTranslations(comment);
-                        commentStates.delete(comment);
-                    }
-                    translationQueue.add(comment);
+    function collectComments(records) {
+        if (!settings.translateComments || commentsNavigating) return;
+        for (const record of records) {
+            const targetEl = record.target.nodeType === Node.ELEMENT_NODE ? record.target : record.target.parentElement;
+            if (!targetEl || targetEl.closest?.(`[${OWN_ATTR}]`)) continue;
+            if (record.type === 'characterData') {
+                const host = targetEl.closest?.(COMMENT_SELECTOR);
+                if (host) dirtyComments.add(host);
+                continue;
+            }
+            for (const node of record.addedNodes) {
+                if (node.nodeType === Node.TEXT_NODE) {
+                    const host = node.parentElement?.closest?.(COMMENT_SELECTOR);
+                    if (host && !node.parentElement.closest?.(`[${OWN_ATTR}]`)) dirtyComments.add(host);
+                } else if (node.nodeType === Node.ELEMENT_NODE && !node.hasAttribute(OWN_ATTR) && !node.closest?.(`[${OWN_ATTR}]`)) {
+                    const host = node.closest?.(COMMENT_SELECTOR);
+                    if (host) dirtyComments.add(host);
+                    else enqueueScopeComments(node);
                 }
             }
-            if (translationQueue.size && !translationTimer) {
-                translationTimer = setTimeout(translateCommentBatch, 50);
+        }
+        if (dirtyComments.size) scheduleCommentScan(true);
+    }
+
+    function scheduleCommentScan(scopeOrIncremental) {
+        if (!settings.translateComments || commentsNavigating) return;
+        if (scopeOrIncremental && typeof scopeOrIncremental === 'object') enqueueScopeComments(scopeOrIncremental);
+        else if (scopeOrIncremental !== true && !dirtyComments.size) for (const root of commentRoots) enqueueScopeComments(root);
+        if (!dirtyComments.size || translationFrame) return;
+
+        translationFrame = requestAnimationFrame(() => {
+            translationFrame = 0;
+            const batch = Array.from(dirtyComments);
+            dirtyComments.clear();
+            for (const comment of batch) {
+                if (!comment.isConnected || comment.querySelector('#edit-dialog:not([hidden]), [contenteditable="true"]')) continue;
+                const contentEl = getCommentContent(comment);
+                const text = extractCommentText(contentEl);
+                if (!contentEl || !text) continue;
+                const state = commentStates.get(comment);
+                if (state) {
+                    if (state.pending || text === state.originalText) continue;
+                    cleanupTranslations(comment);
+                    commentStates.delete(comment);
+                }
+                translationQueue.add(comment);
             }
+            if (translationQueue.size && !translationTimer) translationTimer = setTimeout(translateCommentBatch, 50);
         });
     }
 
@@ -509,11 +434,9 @@
         translationSessionId++;
         commentObserver.disconnect();
         commentRoots.clear();
+        dirtyComments.clear();
         translationQueue.clear();
-        if (clearHistory) {
-            commentStates = new WeakMap();
-            cleanupTranslations(document);
-        }
+        if (clearHistory) { commentStates = new WeakMap(); cleanupTranslations(document); }
         cancelAnimationFrame(translationFrame);
         clearTimeout(translationTimer);
         translationFrame = 0;
@@ -525,34 +448,29 @@
         syncTranslateAttribute();
         if (!settings.translateComments || commentsNavigating || !videoIdFromUrl()) return;
         ensureStyles();
+        for (const root of commentRoots) if (!root.isConnected) commentRoots.delete(root);
         for (const root of document.querySelectorAll(COMMENT_ROOT_SELECTOR)) {
             if (commentRoots.has(root)) continue;
             commentRoots.add(root);
             commentObserver.observe(root, { childList: true, characterData: true, subtree: true });
-            scheduleCommentScan();
+            scheduleCommentScan(root);
         }
     }
 
     function videoIdFromUrl() {
-        const url = new URL(location.href);
-        if (url.pathname === '/watch') return url.searchParams.get('v');
-
-        const match = url.pathname.match(/^\/live\/([^/]+)/);
-        return match?.[1] || null;
+        const href = location.href;
+        if (href !== lastHref) {
+            lastHref = href;
+            const url = new URL(href);
+            cachedVideoId = url.pathname === '/watch' ? url.searchParams.get('v') : url.pathname.match(/^\/live\/([^/]+)/)?.[1] || null;
+        }
+        return cachedVideoId;
     }
 
     function getReadyPlayer(videoId) {
         const player = unsafeWindow.document.getElementById('movie_player');
-        if (typeof player?.showVideoInfo !== 'function' ||
-            typeof player.hideVideoInfo !== 'function' ||
-            typeof player.isVideoInfoVisible !== 'function') return null;
-
-        try {
-            if (typeof player.getVideoData === 'function' &&
-                player.getVideoData()?.video_id !== videoId) return null;
-        } catch (_) {
-            return null;
-        }
+        if (typeof player?.showVideoInfo !== 'function' || typeof player.hideVideoInfo !== 'function' || typeof player.isVideoInfoVisible !== 'function') return null;
+        try { if (typeof player.getVideoData === 'function' && player.getVideoData()?.video_id !== videoId) return null; } catch (_) { return null; }
         return player;
     }
 
@@ -560,6 +478,8 @@
         const visible = player.isVideoInfoVisible();
         if (!visible) panelObserver.disconnect();
         if (!visible && openedStats?.player === player) openedStats = null;
+        if (visible === lastButtonVisible) return;
+        lastButtonVisible = visible;
         const label = `${visible ? '关闭' : '打开'}详细统计信息`;
         button.setAttribute('aria-pressed', String(visible));
         button.setAttribute('aria-label', label);
@@ -569,45 +489,29 @@
     function toggleStats(event) {
         event.preventDefault();
         event.stopPropagation();
-
         const videoId = videoIdFromUrl();
         const player = videoId && getReadyPlayer(videoId);
         if (!player) return;
-
         try {
-            if (player.isVideoInfoVisible()) {
-                panelObserver.disconnect();
-                player.hideVideoInfo();
-                openedStats = null;
-            } else {
-                showStats(player);
-            }
+            if (player.isVideoInfoVisible()) { panelObserver.disconnect(); player.hideVideoInfo(); openedStats = null; }
+            else showStats(player);
             if (currentVideo) currentVideo.statsApplied = true;
             updateButton(player);
-        } catch (_) {
-            panelObserver.disconnect();
-            // The player may be changing videos; the next sync will restore the button.
-        }
+        } catch (_) { panelObserver.disconnect(); }
     }
 
     function showStats(player, automatic = false) {
-        // Observe before opening so asynchronously rendered speed data is converted immediately.
         panelObserver.disconnect();
         panelObserver.observe(player, { childList: true, characterData: true, subtree: true });
         player.showVideoInfo();
         openedStats = { player, automatic };
-        if (updateSpeedDisplay()) panelObserver.disconnect();
+        if (updateSpeedDisplay(true)) panelObserver.disconnect();
     }
 
     function closeOpenedStats() {
         panelObserver.disconnect();
         if (!openedStats) return;
-        try {
-            const { player } = openedStats;
-            if (player.isVideoInfoVisible()) player.hideVideoInfo();
-        } catch (_) {
-            // The previous player may already have been removed.
-        }
+        try { if (openedStats.player.isVideoInfoVisible()) openedStats.player.hideVideoInfo(); } catch (_) {}
         openedStats = null;
     }
 
@@ -620,12 +524,14 @@
             currentVideo.statsApplied = true;
         }
         if (!settings.highestQuality || currentVideo.qualityApplied || player.classList.contains('ad-showing')) return;
-
-        const rank = quality => quality === 'highres' ? Infinity :
-            Number(quality.match(/^hd(\d+)$/)?.[1]) || ({ large: 480, medium: 360, small: 240, tiny: 144 }[quality] || 0);
-        const levels = player.getAvailableQualityLevels?.().filter(quality => rank(quality) > 0);
+        const levels = player.getAvailableQualityLevels?.();
         if (!levels?.length) return;
-        const highest = levels.reduce((best, quality) => rank(quality) > rank(best) ? quality : best);
+        let highest = null, bestRank = 0;
+        for (const q of levels) {
+            const r = rankQuality(q);
+            if (r > bestRank) { bestRank = r; highest = q; }
+        }
+        if (!highest) return;
         if (typeof player.setPlaybackQualityRange === 'function') player.setPlaybackQualityRange(highest, highest);
         else if (typeof player.setPlaybackQuality === 'function') player.setPlaybackQuality(highest);
         else return;
@@ -639,38 +545,27 @@
         if (value) speedObserver.observe(value, { characterData: true, childList: true, subtree: true });
     }
 
-    function updateSpeedDisplay() {
+    function updateSpeedDisplay(force = false) {
+        if (!force && observedSpeedValue?.isConnected && document.getElementById(SPEED_ID)) return true;
         const panel = document.querySelector('.html5-video-info-panel-content, .ytp-sfn-content');
-        if (!panel) {
-            observeSpeedValue(null);
-            return;
-        }
+        if (!panel) { observeSpeedValue(null); return false; }
 
-        const row = Array.from(panel.children).find(child =>
-            /^(?:Connection Speed|连接速度)$/i.test(child.firstElementChild?.textContent?.trim() || '')
-        );
+        const row = Array.from(panel.children).find(child => /^(?:Connection Speed|连接速度)$/i.test(child.firstElementChild?.textContent?.trim() || ''));
         const valueCell = row?.children[1];
-        if (!valueCell) {
-            observeSpeedValue(null);
-            return;
-        }
+        if (!valueCell) { observeSpeedValue(null); return false; }
 
-        // Avoid a duplicate value when another converter is installed.
         if (row.querySelector('#yt-speed-converter-mbps-display')) {
             valueCell.querySelector(`#${SPEED_ID}`)?.remove();
             observeSpeedValue(null);
             return true;
         }
 
-        const nativeSpeedValue = Array.from(valueCell.children).find(child =>
-            child.id !== SPEED_ID && /Kbps\b/i.test(child.textContent)
-        );
+        const nativeSpeedValue = Array.from(valueCell.children).find(child => child.id !== SPEED_ID && /Kbps\b/i.test(child.textContent));
         observeSpeedValue(nativeSpeedValue || null);
-
         const match = (nativeSpeedValue || valueCell).textContent.match(/([\d,]+(?:\.\d+)?)\s*Kbps\b/i);
-        if (!match) return;
+        if (!match) return false;
         const kbps = Number(match[1].replaceAll(',', ''));
-        if (!Number.isFinite(kbps)) return;
+        if (!Number.isFinite(kbps)) return false;
 
         let converted = valueCell.querySelector(`#${SPEED_ID}`);
         if (!converted) {
@@ -691,86 +586,19 @@
         const style = document.createElement('style');
         style.id = STYLE_ID;
         style.textContent = `
-            #${BUTTON_ID} {
-                position: absolute;
-                top: 32px;
-                right: 32px;
-                z-index: 1000;
-                display: inline-flex;
-                align-items: center;
-                justify-content: center;
-                box-sizing: border-box;
-                width: 30px;
-                height: 30px;
-                padding: 0;
-                border: 0;
-                border-radius: 5px;
-                background: rgba(0, 0, 0, .62);
-                color: #fff;
-                cursor: pointer;
-                opacity: .9;
-                outline: none;
-                pointer-events: auto;
-                transition: background-color .15s ease, opacity .15s ease;
-            }
-            #${BUTTON_ID}[aria-pressed="true"] {
-                background: rgba(70, 70, 70, .88);
-                opacity: 1;
-            }
-            #${BUTTON_ID}:hover,
-            #${BUTTON_ID}:focus-visible {
-                background: rgba(90, 90, 90, .94);
-                opacity: 1;
-            }
-            #${BUTTON_ID} svg {
-                display: block;
-                width: 20px;
-                height: 20px;
-                fill: currentColor;
-            }
-            #movie_player.ytp-autohide #${BUTTON_ID} {
-                opacity: 0 !important;
-                pointer-events: none !important;
-            }
+            #${BUTTON_ID} { position: absolute; top: 32px; right: 32px; z-index: 1000; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 5px; background: rgba(0, 0, 0, .62); color: #fff; cursor: pointer; opacity: .9; outline: none; pointer-events: auto; transition: background-color .15s ease, opacity .15s ease; }
+            #${BUTTON_ID}[aria-pressed="true"] { background: rgba(70, 70, 70, .88); opacity: 1; }
+            #${BUTTON_ID}:hover, #${BUTTON_ID}:focus-visible { background: rgba(90, 90, 90, .94); opacity: 1; }
+            #${BUTTON_ID} svg { display: block; width: 20px; height: 20px; fill: currentColor; }
+            #movie_player.ytp-autohide #${BUTTON_ID} { opacity: 0 !important; pointer-events: none !important; }
             html[${TRANSLATE_ATTR}="on"] ytd-comments .translate-button,
             html[${TRANSLATE_ATTR}="on"] ytd-engagement-panel-section-list-renderer[target-id*="comments"] .translate-button,
-            html[${TRANSLATE_ATTR}="on"] ytd-comment-renderer #translate-button {
-                display: none !important;
-            }
-            [${HIDDEN_ATTR}="true"] {
-                display: none !important;
-            }
-            .${TRANSLATED_CLASS} {
-                color: var(--yt-spec-text-primary, inherit);
-                font-size: 1.4rem;
-                line-height: 2rem;
-                font-weight: 400;
-                white-space: pre-wrap;
-                overflow-wrap: break-word;
-                word-break: break-word;
-            }
-            .${TRANSLATED_CLASS}[hidden] {
-                display: none !important;
-            }
-            .${TOGGLE_CLASS} {
-                display: inline-block;
-                margin-top: 6px;
-                padding: 0;
-                border: 0;
-                background: transparent;
-                color: var(--yt-spec-text-secondary, #606060);
-                font-family: Roboto, Arial, sans-serif;
-                font-size: 1.2rem;
-                line-height: 1.8rem;
-                font-weight: 500;
-                cursor: pointer;
-            }
-            .${TOGGLE_CLASS}:hover,
-            .${TOGGLE_CLASS}:focus-visible {
-                color: var(--yt-spec-text-primary, #0f0f0f);
-                text-decoration: underline;
-                outline: none;
-            }
+            html[${TRANSLATE_ATTR}="on"] ytd-comment-renderer #translate-button { display: none !important; }
+            [${HIDDEN_ATTR}="true"] { display: none !important; }
+            .${TRANSLATED_CLASS} { color: var(--yt-spec-text-primary, inherit); font-size: 1.4rem; line-height: 2rem; font-weight: 400; white-space: pre-wrap; overflow-wrap: break-word; word-break: break-word; }
+            .${TRANSLATED_CLASS}[hidden] { display: none !important; }
+            .${TOGGLE_CLASS} { display: inline-block; align-self: flex-start; width: fit-content; margin: 4px 0; padding: 0; border: 0; background: transparent; color: var(--yt-spec-text-secondary, #606060); font: 500 1.2rem/1.8rem Roboto, Arial, sans-serif; text-align: left; cursor: pointer; }
+            .${TOGGLE_CLASS}:hover, .${TOGGLE_CLASS}:focus-visible { color: var(--yt-spec-text-primary, #0f0f0f); text-decoration: underline; outline: none; }
         `;
         container.appendChild(style);
     }
@@ -794,7 +622,7 @@
                 button.addEventListener(type, event => event.stopPropagation());
             }
         }
-        if (button.parentElement !== player) player.appendChild(button);
+        if (button.parentElement !== player) { lastButtonVisible = null; player.appendChild(button); }
     }
 
     function sync() {
@@ -802,18 +630,9 @@
         syncCommentTranslation();
         const videoId = videoIdFromUrl();
         const player = videoId && getReadyPlayer(videoId);
-        if (!player) {
-            button?.remove();
-            return;
-        }
-
+        if (!player) { button?.remove(); lastButtonVisible = null; return; }
         ensureButton(player);
-        try {
-            applyVideoDefaults(player, videoId);
-            updateButton(player);
-        } catch (_) {
-            // Retry when YouTube finishes initializing or replacing the player.
-        }
+        try { applyVideoDefaults(player, videoId); updateButton(player); } catch (_) {}
     }
 
     document.addEventListener('yt-navigate-start', () => {
@@ -821,15 +640,14 @@
         commentsNavigating = true;
         resetCommentTranslation(true);
         currentVideo = null;
+        lastButtonVisible = null;
     });
-    document.addEventListener('yt-navigate-finish', () => {
-        commentsNavigating = false;
-        sync();
-    });
+    document.addEventListener('yt-navigate-finish', () => { commentsNavigating = false; sync(); });
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) sync(); });
     document.addEventListener('loadedmetadata', sync, true);
     document.addEventListener('DOMContentLoaded', sync, { once: true });
     window.addEventListener('pagehide', closeOpenedStats);
     updateMenus();
-    setInterval(sync, 750);
+    setInterval(() => { if (!document.hidden) sync(); }, 1000);
     sync();
 })();
