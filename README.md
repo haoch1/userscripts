@@ -1,46 +1,43 @@
 # Userscripts
 
-面向 [Speedtest](https://www.speedtest.net/) 和 [YouTube](https://www.youtube.com/) 的 Tampermonkey 用户脚本集合。各脚本独立维护安装地址和版本。
+面向 [Speedtest](https://www.speedtest.net/) 与 [YouTube](https://www.youtube.com/) 的轻量化、零外部依赖 Tampermonkey 用户脚本集合，各脚本独立维护版本与安装地址。
 
 ## 脚本概览
 
 | 脚本 | 核心功能 | 当前版本 | 资源 |
 | :--- | :--- | :--- | :--- |
-| [**Speedtest Pure**](#speedtest-pure) | 精简测速页面 · 单连接模式 · 页面 IP 遮挡 | `1.0.2` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js) · [源码](./scripts/speedtest-pure.user.js) |
-| [**YouTube Plus**](#youtube-plus) | 播放与评论设置 · 统计快捷开关 · MB/s 网速换算 | `2.2.2` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
+| [**Speedtest Pure**](#speedtest-pure) | 测速界面精简 · 默认单连接 · IP 遮挡 · 追踪参数清理 | `1.1.0` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js) · [源码](./scripts/speedtest-pure.user.js) |
+| [**YouTube Plus**](#youtube-plus) | 自动最高画质 · 详细统计与 MB/s 换算 · 评论强制简体中文翻译 | `2.3.0` | [安装](https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/youtube-plus.user.js) · [源码](./scripts/youtube-plus.user.js) |
 
 ## Speedtest Pure
 
-提供测速界面精简、单连接模式默认配置及页面 IP 地址遮挡功能。
+用于精简 Speedtest 页面布局、默认开启单连接测速并对页面中展示的 IP 地址进行可切换遮挡（仅作用于显示，不影响网站获取真实公网 IP 与测速结果）。
 
-- **界面精简**：隐藏广告、推广及非测速内容，保留测速功能、顶部导航、语言选择和下载菜单。
-- **单连接测速**：测速页面初始化时默认选择单连接模式。
-- **IP 遮挡**：在测速准备、执行及结果页面保留 IPv4 地址的前两段与 IPv6 地址的前三组，其余部分以 `*` 遮挡。点击地址切换完整显示与遮挡状态，悬停显示操作提示。
-- **语言适配**：支持 Speedtest 中文及其他语言版本的页面。
-
-> IP 遮挡仅作用于页面显示，不影响网站获取的公网 IP 地址及测速结果。
+- **界面精简**：隐藏广告位、页脚与下方推广卡片，保留测速核心区、顶部固定导航（菜单、语言、主题、下载入口）及切换服务器弹窗；采用差分属性标记与防抖调度，并在后台标签页暂停监听。
+- **默认单连接**：测速页加载后自动选择单连接（Single）模式，适配中英文界面；用户手动切换连接模式后保持当前选择，不强制回改。
+- **IP 遮挡**：识别并遮挡测速页及结果页中的 IPv4（保留前两段，如 `XX.XX.*.*`）与 IPv6（保留前三组，并排除时间格式误匹配）地址；点击地址即可在遮挡与完整显示之间切换，悬停展示操作提示。
+- **链接净化**：自动移除同站链接中的常见追踪查询参数（如 `utm_*`、`_gl`、`_ga`、`gclid`、`dclid`、`fbclid`、`msclkid` 等）。
 
 ## YouTube Plus
 
-提供最高可用画质、详细统计信息（Stats for nerds）及评论强制简体中文翻译的自动启用设置，以及统计面板快捷开关和连接速度单位换算功能。
+提供自动最高画质、详细统计信息（Stats for Nerds）与 MB/s 网速换算，以及基于可视区域懒加载的评论区强制简体中文翻译功能，全面适配普通视频、直播及站内 SPA 切换。
 
-- **适用范围**：支持普通视频、直播及站内切换视频。
-- **功能设置**：Tampermonkey 插件菜单提供“自动最高画质”“自动详细统计信息”和“自动翻译评论”三项开关，使用 `✅` / `❌` 及“开启” / “关闭”标识状态。各项功能均默认启用，点击对应菜单项独立切换；设置保存在脚本存储中，刷新页面后继续生效。
-- **画质选择**：在新视频的画质列表就绪后选择最高可用画质；保留当前视频播放期间的手动画质调整。
-- **统计显示**：启用自动显示后，在新视频加载时打开统计面板；手动关闭后，当前视频内保持关闭。
-- **评论翻译**：支持主评论区及侧边评论面板，自动跳过已是简体中文及纯表情、数字、链接等内容的评论，避免简体中文被误翻为繁体；对外语与繁体中文评论统一调用 YouTube 同源翻译接口强制输出简体中文（`zh-CN`），隐藏原生异常翻译按钮并提供“查看原文”切换。手动查看原文后，同一视频内不再重复翻译该评论。
-- **网速换算**：原生统计面板的 Kbps 数值更新时，同步显示 MB/s 换算值，保留两位小数。
-- **快捷开关**：通过视频右上角按钮打开或关闭统计面板；离开当前视频时，关闭由脚本打开的面板。
-- **控件同步**：快捷按钮随播放器进度条及播放控件同步隐藏或显示。
+- **轻量同步**：非视频页快速退出，后台标签页自动暂停调度，避免无效 DOM 遍历与重绘。
+- **自动最高画质**：播放器画质列表就绪后自动选择最高可用分辨率（支持高分辨率优先排序），并保留当前视频播放期间的手动画质调整。
+- **详细统计与网速换算**：自动开启 Stats for Nerds 统计面板并在播放器右上角提供快捷开关（随控制栏同步显隐，离开当前视频时自动关闭由脚本打开的面板）；支持简体中文（`连接速度`）、繁体中文（`連線速度`）与英文（`Connection Speed`），实时将 Kbps 换算为 `MB/s`（保留两位小数）。
+- **评论强制简体中文翻译**：同时支持主评论区与侧边评论面板，利用 `IntersectionObserver` 仅对进入或接近视口的评论按队列懒加载翻译以降低请求频率。
+  - **简中跳过与强制简中**：结合简繁专属汉字与语种特征检测，自动跳过已是简体中文以及纯数字、链接、提及、表情等评论，防止简体中文被误翻为繁体；对外语及繁体中文评论统一调用 YouTube 同源接口强制输出简体中文（`zh-CN`）。
+  - **左对齐开关与状态控制**：隐藏原生异常翻译按钮，在评论正文左对齐下方提供“查看原文（由 Google 翻译）/ 翻译成中文（简体）”切换；手动切回原文后当前视频内不再重复翻译，内置 500 条结果缓存与 401/403/429 退避策略。
+- **插件菜单设置**：Tampermonkey 菜单提供“自动最高画质”“自动详细统计信息”“自动翻译评论”三项独立开关（`✅` / `❌`），默认全部开启，修改后持久化存储。
 
 ## 安装与更新
 
 1. 在浏览器中安装并启用 [Tampermonkey](https://www.tampermonkey.net/)。
-2. 访问脚本概览中的 **安装** 链接，在 Tampermonkey 中确认安装。
-3. 访问对应网站，脚本按匹配规则自动执行。
-
-各脚本的 `@updateURL` 和 `@downloadURL` 均指向本仓库。Tampermonkey 根据更新检查配置获取后续版本。安装链接显示源码时，可通过 Tampermonkey 的 URL 导入功能安装。
+2. 点击上方 **脚本概览** 中的 **安装** 链接并在 Tampermonkey 界面确认安装。
+3. 访问对应网站后脚本按 `@match` 规则自动运行；所有脚本均配置 `@downloadURL` 与 `@updateURL`，可自动检查更新（若链接直接展示源码，可使用 Tampermonkey 的「从 URL 安装」功能）。
 
 ## 项目信息
 
-源代码位于 [`scripts/`](./scripts/)。问题报告与功能建议通过 [GitHub Issues](https://github.com/haoch1/userscripts/issues) 提交。项目采用 [MIT License](./LICENSE)。
+- 源码目录：[`scripts/`](./scripts/)
+- 问题反馈：[GitHub Issues](https://github.com/haoch1/userscripts/issues)
+- 开源协议：[MIT License](./LICENSE)
