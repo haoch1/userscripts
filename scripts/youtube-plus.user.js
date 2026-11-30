@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         YouTube Plus
 // @namespace    https://github.com/haoch1/userscripts
-// @version      2.2.2
+// @version      2.3.0
 // @icon         https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @icon64       https://www.youtube.com/s/desktop/af0a3c1e/img/favicon_144x144.png
 // @description  支持最高画质、详细统计信息与评论强制简体中文翻译的自动启用设置，保留统计快捷开关及 MB/s 网速换算
@@ -579,7 +579,7 @@
         const panel = document.querySelector('.html5-video-info-panel-content, .ytp-sfn-content');
         if (!panel) { observeSpeedValue(null); return false; }
 
-        const row = Array.from(panel.children).find(child => /^(?:Connection Speed|连接速度)$/i.test(child.firstElementChild?.textContent?.trim() || ''));
+        const row = Array.from(panel.children).find(child => /^(?:Connection Speed|连接速度|連線速度)$/i.test(child.firstElementChild?.textContent?.trim() || ''));
         const valueCell = row?.children[1];
         if (!valueCell) { observeSpeedValue(null); return false; }
 
@@ -655,10 +655,17 @@
     }
 
     function sync() {
+        const videoId = videoIdFromUrl();
+        if (!videoId) {
+            button?.remove();
+            lastButtonVisible = null;
+            observeSpeedValue(null);
+            syncTranslateAttribute();
+            return;
+        }
         updateSpeedDisplay();
         syncCommentTranslation();
-        const videoId = videoIdFromUrl();
-        const player = videoId && getReadyPlayer(videoId);
+        const player = getReadyPlayer(videoId);
         if (!player) { button?.remove(); lastButtonVisible = null; return; }
         ensureButton(player);
         try { applyVideoDefaults(player, videoId); updateButton(player); } catch (_) {}
