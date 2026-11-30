@@ -66,10 +66,14 @@
     const speedObserver = new MutationObserver(() => updateSpeedDisplay(true));
     const panelObserver = new MutationObserver(() => { if (updateSpeedDisplay(true)) panelObserver.disconnect(); });
     const commentObserver = new MutationObserver(collectComments);
+    const commentVisibilityObserver = typeof IntersectionObserver === 'function'
+        ? new IntersectionObserver(onCommentsIntersect, { rootMargin: '400px 0px' })
+        : null;
 
     let button = null, openedStats = null, currentVideo = null, observedSpeedValue = null;
     let lastHref = '', cachedVideoId = null, lastButtonVisible = null;
-    let commentStates = new WeakMap(), translationFrame = 0, translationTimer = 0, translationSessionId = 0;
+    let commentStates = new WeakMap(), observedComments = new WeakSet(), visibleComments = new WeakSet();
+    let translationFrame = 0, translationTimer = 0, translationSessionId = 0;
     let inFlight = 0, pausedUntil = 0, authFails = 0, useFallbackClient = false, commentsNavigating = false;
 
     const rankQuality = q => q === 'highres' ? Infinity : Number(q.match(/^hd(\d+)$/)?.[1]) || QUALITY_RANK[q] || 0;
@@ -396,6 +400,19 @@
         if (dirtyComments.size) scheduleCommentScan(true);
     }
 
+    function onCommentsIntersect(entries) {
+        if (!settings.translateComments || commentsNavigating) return;
+        for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const comment = entry.target;
+            commentVisibilityObserver?.unobserve(comment);
+            observedComments.delete(comment);
+            visibleComments.add(comment);
+            if (comment.isConnected && !commentStates.has(comment)) translationQueue.add(comment);
+        }
+        if (translationQueue.size && !translationTimer) translationTimer = setTimeout(translateCommentBatch, 50);
+    }
+
     function scheduleCommentScan(scopeOrIncremental) {
         if (!settings.translateComments || commentsNavigating) return;
         if (scopeOrIncremental && typeof scopeOrIncremental === 'object') enqueueScopeComments(scopeOrIncremental);
@@ -417,7 +434,16 @@
                     cleanupTranslations(comment);
                     commentStates.delete(comment);
                 }
-                translationQueue.add(comment);
+                if (!needsSimplifiedTranslation(text)) {
+                    commentStates.set(comment, { originalText: text, pending: false });
+                    continue;
+                }
+                if (!commentVisibilityObserver || visibleComments.has(comment)) {
+                    translationQueue.add(comment);
+                } else if (!observedComments.has(comment)) {
+                    observedComments.add(comment);
+                    commentVisibilityObserver.observe(comment);
+                }
             }
             if (translationQueue.size && !translationTimer) translationTimer = setTimeout(translateCommentBatch, 50);
         });
@@ -433,9 +459,12 @@
     function resetCommentTranslation(clearHistory = false) {
         translationSessionId++;
         commentObserver.disconnect();
+        commentVisibilityObserver?.disconnect();
         commentRoots.clear();
         dirtyComments.clear();
         translationQueue.clear();
+        observedComments = new WeakSet();
+        visibleComments = new WeakSet();
         if (clearHistory) { commentStates = new WeakMap(); cleanupTranslations(document); }
         cancelAnimationFrame(translationFrame);
         clearTimeout(translationTimer);
