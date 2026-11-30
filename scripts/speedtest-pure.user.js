@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Speedtest Pure
 // @namespace    https://www.speedtest.net/
-// @version      1.0.2
+// @version      1.1.0
 // @icon         https://www.speedtest.net/favicon.ico
 // @description  精简测速界面，默认单连接；IP 点击显示/隐藏，支持 IPv4/IPv6
 // @downloadURL  https://raw.githubusercontent.com/haoch1/userscripts/main/scripts/speedtest-pure.user.js
@@ -44,11 +44,15 @@
     const AD_SLOTS = '.pure-u-custom-ad-skyscraper, .pure-u-custom-ad-rectangle, .eot-box-wrapper, .top-placeholder, .lowerboard-placeholder, [data-ad-slot="true"], [data-pogo="top"], [data-pogo="main"], [data-pogo="footer"], #stnext_leaderboard, #results_stnext_leaderboard, #stnext_lowerboard, #stnext_footer';
     const ADS = `${AD_SLOTS}, [class*="downdetector" i], [id*="downdetector" i], [class*="advert" i], [class*="promo" i], [role="contentinfo"], iframe, video, footer`;
     const SKIP = 'script, style, noscript, textarea, input, select, pre, code, [contenteditable]:not([contenteditable="false"])';
+    const PROMO_CARD = 'article, li, [class*="card" i], [class*="tile" i], [class*="promo" i], [class*="recommend" i], .MuiCard-root, .MuiPaper-root';
+    const IP = /(?<![\w:.])(?:[\da-f]*:){2,}[\da-f:.]*(?:%[\w.-]+)?(?![\w:.])|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/gi;
+
     const norm = value => (value || '').replace(/\s+/g, ' ').trim();
     const text = element => norm(element?.textContent);
     const all = (selector, scope = document) => scope.querySelectorAll(selector);
     const resultPage = () => /\/result(?:\/|$)/i.test(location.pathname);
     const visible = element => !!element?.getClientRects().length && !element.closest('[hidden], [aria-hidden="true"]');
+
     const style = document.createElement('style');
     style.id = ID;
     style.textContent = `
@@ -61,26 +65,15 @@
             box-sizing: border-box !important; position: relative !important;
             left: auto !important; right: auto !important; transform: none !important;
         }
-        :where(${AD_SLOTS}, #target-section, footer, [data-view-instance-placeholder="lowerContent"]) {
-            display: none !important;
-        }
-        body[${MODE}] {
-            padding-top: var(--stp-header-height, 0px) !important;
-            scrollbar-gutter: stable !important; overflow-anchor: none !important;
-        }
+        :where(${AD_SLOTS}, #target-section, footer, [data-view-instance-placeholder="lowerContent"]) { display: none !important; }
+        body[${MODE}] { padding-top: var(--stp-header-height, 0px) !important; scrollbar-gutter: stable !important; overflow-anchor: none !important; }
         [${ROOT}="result"] { --stp-width: 1300px; }
-        [${ROOT}] .pure-u-custom-speedtest {
-            width: 100% !important; max-width: 100% !important;
-            margin-inline: auto !important; float: none !important; box-sizing: border-box !important;
-        }
+        [${ROOT}] .pure-u-custom-speedtest { width: 100% !important; max-width: 100% !important; margin-inline: auto !important; float: none !important; box-sizing: border-box !important; }
         body[${MODE}] > :not([${PATH}], [${ROOT}], [${KEEP}], script, style, link),
         body[${MODE}] [${PATH}] > :not([${PATH}], [${ROOT}], [${KEEP}], script, style, link),
         [${ROOT}] :is(${ADS}, ${LINKS}), [${HIDE}] { display: none !important; }
         [${TOP}] { z-index: 20 !important; }
-        [${ROOT}] .MuiDialog-root, [${SERVER_DIALOG}] {
-            top: calc(var(--stp-header-height, 0px) + 2px) !important;
-            bottom: 0 !important;
-        }
+        [${ROOT}] .MuiDialog-root, [${SERVER_DIALOG}] { top: calc(var(--stp-header-height, 0px) + 2px) !important; bottom: 0 !important; }
         [${IP_MARK}] { position: relative !important; cursor: pointer !important; }
         [${IP_MARK}]::after {
             content: attr(${IP_TIP}); position: absolute; left: 50%; bottom: calc(100% + 8px);
@@ -96,7 +89,7 @@
     let layoutDirty = true, contentDirty = true, timer = null, lastRun = -Infinity, internalResize = false;
     let singleDone = false, singleTries = 0, singleAt = -Infinity;
     let serverDialogOpen = false, serverDialogScrollY = null, restoringScroll = false;
-    const marks = new Map(), ipNodes = new Map(), pending = new Set();
+    const marks = new Map(), ipNodes = new Map(), pending = new Set(), cleanedLinks = new WeakMap();
 
     function findControl(scope, pattern) {
         for (const selector of [SELECT, 'span, div']) {
@@ -125,20 +118,20 @@
         return null;
     }
 
-    function mark(element, name, value = '') {
-        if (!marks.has(element)) marks.set(element, new Set());
-        marks.get(element).add(name);
+    function mark(element, name, value = '', bucket = marks) {
+        if (!bucket.has(element)) bucket.set(element, new Set());
+        bucket.get(element).add(name);
         if (element.getAttribute(name) !== value) element.setAttribute(name, value);
     }
 
     function clearLayout() {
         for (const [element, names] of marks) for (const name of names) element.removeAttribute(name);
         marks.clear();
-        document.body.style.removeProperty('--stp-header-height');
+        document.body?.style.removeProperty('--stp-header-height');
     }
 
     function updateHeader() {
-        if (!root) return;
+        if (!root || !document.body) return;
         let height = 0;
         for (const banner of all(`[${TOP}], [${TOP}] header, [${TOP}] [role="banner"]`)) {
             if (banner.getClientRects().length && /^(fixed|absolute)$/.test(getComputedStyle(banner).position)) {
@@ -152,15 +145,17 @@
     function cleanLink(link) {
         if (!(link instanceof HTMLAnchorElement)) return;
         const raw = link.getAttribute('href');
-        if (!raw || /^(?:#|javascript:|mailto:|tel:|data:)/i.test(raw)) return;
+        if (!raw || !raw.includes('?') || cleanedLinks.get(link) === raw || /^(?:#|javascript:|mailto:|tel:|data:)/i.test(raw)) return;
         try {
             const url = new URL(raw, location.href);
-            if (url.origin !== location.origin) return;
+            if (url.origin !== location.origin) { cleanedLinks.set(link, raw); return; }
             let changed = false;
             for (const key of [...url.searchParams.keys()]) {
                 if (TRACKING.test(key)) { url.searchParams.delete(key); changed = true; }
             }
-            if (changed) link.setAttribute('href', `${url.pathname}${url.search ? `?${url.searchParams}` : ''}${url.hash}`);
+            const next = changed ? `${url.pathname}${url.search ? `?${url.searchParams}` : ''}${url.hash}` : raw;
+            if (changed) link.setAttribute('href', next);
+            cleanedLinks.set(link, next);
         } catch {}
     }
 
@@ -177,8 +172,7 @@
             element.removeAttribute(SERVER_DIALOG);
             marks.get(element)?.delete(SERVER_DIALOG);
         }
-        const open = panels.length > 0;
-        if (!open) {
+        if (!panels.length) {
             serverDialogOpen = false;
             serverDialogScrollY = null;
             return;
@@ -197,35 +191,67 @@
     }
 
     function isolate() {
-        clearLayout();
-        mark(root, ROOT, resultPage() ? 'result' : '');
-        mark(document.body, MODE);
+        const nextMarks = new Map();
+        const want = (element, name, value = '') => {
+            mark(element, name, value, nextMarks);
+            mark(element, name, value, marks);
+        };
+        want(root, ROOT, resultPage() ? 'result' : '');
+        want(document.body, MODE);
         for (let current = root; current.parentElement && current !== document.body; current = current.parentElement) {
             const parent = current.parentElement;
-            mark(parent, PATH);
+            want(parent, PATH);
             for (const sibling of parent.children) {
                 if (sibling === current) continue;
                 const chrome = sibling.matches(CHROME) || sibling.querySelector(`${CHROME}, ${TOP_CONTROL}`);
                 if (chrome || sibling.matches('a[href="/results"], a[href="/settings"]') || sibling.querySelector('a[href="/results"], a[href="/settings"]')) {
-                    mark(sibling, KEEP);
-                    if (chrome) mark(sibling, TOP);
+                    want(sibling, KEEP);
+                    if (chrome) want(sibling, TOP);
                 }
             }
         }
         for (let panel of all(POPUP)) {
             if (root.contains(panel) || panel === document.body || panel.contains(root)) continue;
             while (panel.parentElement && panel.parentElement !== document.body && !panel.parentElement.hasAttribute(PATH)) panel = panel.parentElement;
-            mark(panel, KEEP);
+            want(panel, KEEP);
+        }
+        for (const [element, names] of marks) {
+            const keep = nextMarks.get(element);
+            for (const name of names) {
+                if (name === SERVER_DIALOG || keep?.has(name)) continue;
+                element.removeAttribute(name);
+                names.delete(name);
+            }
+            if (!names.size) marks.delete(element);
         }
         updateHeader();
     }
 
-    function hidePromotions() {
-        for (const element of all(`[${HIDE}]`, root)) element.removeAttribute(HIDE);
-        for (const link of all(LINKS, root)) {
-            const card = link.closest('article, li, [class*="card" i], [class*="tile" i], [class*="promo" i], [class*="recommend" i]');
-            if (card && card !== root && root.contains(card)) card.setAttribute(HIDE, '');
+    function isEssentialBox(element) {
+        if (!element || element === root || element.contains(root)) return true;
+        if (element.querySelector(`[data-testid="test-mode-toggle"], [role="dialog"], [${IP_MARK}], a[href="/results"], a[href="/settings"]`)) return true;
+        if (findControl(element, START) || findControl(element, SINGLE)) return true;
+        if (resultPage()) {
+            const v = text(element);
+            if (/(download|下载|下載)/i.test(v) && /(upload|上传|上傳)/i.test(v) && /(ping|延迟|延遲)/i.test(v)) return true;
         }
+        return false;
+    }
+
+    function hidePromotions() {
+        const nextHidden = new Set();
+        for (const link of all(LINKS, root)) {
+            if (link.closest('[role="dialog"]')) continue;
+            const card = link.closest(PROMO_CARD);
+            if (card && card !== root && root.contains(card) && !isEssentialBox(card)) nextHidden.add(card);
+        }
+        for (const child of root.children) {
+            if (!isEssentialBox(child) && (child.matches('[class*="promo" i], [class*="lower" i], .lowerboard-placeholder ~ *') || all(LINKS, child).length >= 2)) {
+                nextHidden.add(child);
+            }
+        }
+        for (const element of all(`[${HIDE}]`, root)) if (!nextHidden.has(element)) element.removeAttribute(HIDE);
+        for (const element of nextHidden) if (!element.hasAttribute(HIDE)) element.setAttribute(HIDE, '');
     }
 
     function selectSingle() {
@@ -246,12 +272,12 @@
         }
     }
 
-    const IP = /(?<![\w:.])(?:[\da-f]*:){2,}[\da-f:.]*(?:%[\w.-]+)?(?![\w:.])|(?<![\w.])(?:\d{1,3}\.){3}\d{1,3}(?![\w.])/gi;
     function maskIP(address) {
         if (!address.includes(':')) {
             const parts = address.split('.');
             return parts.every(part => +part <= 255) ? `${parts[0]}.${parts[1]}.*.*` : address;
         }
+        if (!address.includes('::') && address.split(':').length < 7) return address;
         try {
             const host = new URL(`http://[${address.split('%')[0]}]/`).hostname.slice(1, -1);
             const [left, right = ''] = host.split('::');
@@ -319,7 +345,7 @@
     }
 
     function getPhase() {
-        const value = norm(root.innerText);
+        const value = text(root);
         if (/finding optimal server|finding best server|selecting (?:the )?best server|正在寻找|寻找最佳服务器|正在选择/i.test(value)) return 'preflight';
         if (resultPage()) return 'finished';
         const metrics = /(download|下载|下載)/i.test(value) && /(upload|上传|上傳)/i.test(value) && /(?:\d[\d.,]*\s*(?:[kmg]?bps|兆比特)|[kmg]?bps\s*\d)/i.test(value);
@@ -331,7 +357,7 @@
     }
 
     function schedule() {
-        if (timer !== null) return;
+        if (timer !== null || document.hidden) return;
         const delay = root ? Math.max(0, 120 - (performance.now() - lastRun)) : 0;
         timer = setTimeout(flush, delay);
     }
@@ -376,16 +402,19 @@
 
     function flush() {
         timer = null;
+        if (!document.body || document.hidden) return;
         lastRun = performance.now();
-        cleanLinks();
         if (route !== location.pathname || (root && !root.isConnected)) resetPage();
         const next = findRoot();
         if (!(next instanceof HTMLElement) || next === document.body || next === document.documentElement) {
+            if (contentDirty || layoutDirty) cleanLinks();
+            contentDirty = layoutDirty = false;
             serverDialogOpen = false;
             serverDialogScrollY = null;
             if (scanResultPage()) renderIPs();
             return;
         }
+        const hadStructuralChange = contentDirty || next !== root;
         if (next !== root) {
             root = next; layoutDirty = contentDirty = true; pending.add(root);
             requestAnimationFrame(() => {
@@ -394,14 +423,17 @@
                 internalResize = false;
             });
         }
+        if (contentDirty || layoutDirty) cleanLinks();
         if (layoutDirty) { isolate(); layoutDirty = false; }
         syncServerDialog();
         if (contentDirty) { hidePromotions(); contentDirty = false; }
-        const detected = getPhase();
-        const nextPhase = detected === 'idle' && phase === 'finished' ? phase : detected;
-        if (nextPhase !== phase) {
-            phase = nextPhase;
-            if (phase === 'finished') pending.add(root);
+        if (!(singleDone && phase === 'finished' && !hadStructuralChange)) {
+            const detected = getPhase();
+            const nextPhase = detected === 'idle' && phase === 'finished' ? phase : detected;
+            if (nextPhase !== phase) {
+                phase = nextPhase;
+                if (phase === 'finished') pending.add(root);
+            }
         }
         for (const scope of pending) if (scope.isConnected && root.contains(scope)) scan(scope);
         pending.clear();
@@ -440,6 +472,7 @@
         const link = target?.closest('a[href]');
         if (link) cleanLink(link);
     }, true);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) schedule(); });
     for (const name of ['popstate', 'hashchange', 'pageshow', 'resize']) {
         window.addEventListener(name, () => {
             if (name === 'resize' && internalResize) return;
